@@ -1,7 +1,8 @@
-use axum::{Json, Router, extract::State, http::StatusCode, routing::{get, post}};
+use axum::{Json, Router, extract::State, http::{HeaderMap,StatusCode}, routing::{get, post}};
 use serde::Deserialize;
 use tracing::{error,info};
 use sqlx::PgPool;
+use uuid::Uuid;
 
 
 #[derive(Deserialize)]
@@ -26,7 +27,7 @@ async fn register(State(pool):State<PgPool>,Json(input): Json<AuthInput>) -> Sta
 
      let result = sqlx::query("INSERT INTO users (username, password_hash) VALUES ($1, $2)")
         .bind(username)
-        .bind(&input.password)
+        .bind(password)
         .execute(&pool)
         .await;
 
@@ -45,12 +46,49 @@ async fn register(State(pool):State<PgPool>,Json(input): Json<AuthInput>) -> Sta
     }
 }
 
-async fn login() -> StatusCode {
-    info!("User logged in");
-    StatusCode::OK
+async fn login(State(pool): State<PgPool>,Json(input): Json<AuthInput>) -> Result<String, StatusCode> {
+    let user_id: Uuid = sqlx::query_scalar(
+        "SELECT id FROM users WHERE username = $1"
+    )
+    .bind(input.username.trim())
+    .fetch_optional(&pool)
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+    .ok_or(StatusCode::UNAUTHORIZED)?;
+    
+    let token = Uuid::new_v4().to_string();
+    sqlx::query(
+        "INSERT INTO session (token, user_id, expires_at) VALUES ($1, $2, NOW() + INTERVAL '1 day')"
+    )
+    .bind(&token)
+    .bind(user_id)
+    .execute(&pool)  
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    Ok(token)
 }
 
-async fn logout() -> StatusCode {
+async fn logout(State(pool): State<PgPool>,headers: HeaderMap) -> StatusCode {
+
+    let Some(token) = headers
+        .get("authorization")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+    else {
+        return StatusCode::UNAUTHORIZED;
+    };
+
+    let Ok(res) = sqlx::query("DELETE FROM session WHERE token = $1")
+        .bind(token)
+        .execute(&pool)
+        .await
+    else {
+        return StatusCode::INTERNAL_SERVER_ERROR;
+    };
+
+    if res.rows_affected() == 0 {
+        return StatusCode::UNAUTHORIZED;
+    }
     info!("User logged out");
     StatusCode::OK
 }
