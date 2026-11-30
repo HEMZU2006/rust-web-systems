@@ -18,12 +18,16 @@ fn is_valid_credentials(username: &str, password: &str) -> bool {
 
 async fn register(State(pool):State<PgPool>,Json(input): Json<AuthInput>) -> StatusCode {
 
+    // setting up variables
     let username = input.username.trim();
-    let password = input.password.trim()
-    ;
+    let password = input.password.trim();
+
+    // validating the username and password as per standard  rules 
     if !is_valid_credentials(username,password) {
         return StatusCode::BAD_REQUEST;
     }
+
+    // inserting the username and password in the DB
 
      let result = sqlx::query("INSERT INTO users (username, password_hash) VALUES ($1, $2)")
         .bind(username)
@@ -31,14 +35,18 @@ async fn register(State(pool):State<PgPool>,Json(input): Json<AuthInput>) -> Sta
         .execute(&pool)
         .await;
 
+    // Status codes according to response from the .await 
      match result {
+        // Suscessfull
         Ok(_) => {
             info!("User registered: {username}");
             StatusCode::CREATED
         }
+        // User already exist
         Err(e) if e.as_database_error().is_some_and(|db| db.is_unique_violation()) => {
             StatusCode::CONFLICT
         }
+        //other errors
         Err(e) => {
             error!("Failed to insert user: {e}");
             StatusCode::INTERNAL_SERVER_ERROR
@@ -47,6 +55,8 @@ async fn register(State(pool):State<PgPool>,Json(input): Json<AuthInput>) -> Sta
 }
 
 async fn login(State(pool): State<PgPool>,Json(input): Json<AuthInput>) -> Result<String, StatusCode> {
+    
+    // finding the user in the DB using username
     let user_id: Uuid = sqlx::query_scalar(
         "SELECT id FROM users WHERE username = $1"
     )
@@ -54,8 +64,9 @@ async fn login(State(pool): State<PgPool>,Json(input): Json<AuthInput>) -> Resul
     .fetch_optional(&pool)
     .await
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
-    .ok_or(StatusCode::UNAUTHORIZED)?;
-    
+    .ok_or(StatusCode::UNAUTHORIZED)?;  
+
+    // generating a new unique session token
     let token = Uuid::new_v4().to_string();
     sqlx::query(
         "INSERT INTO session (token, user_id, expires_at) VALUES ($1, $2, NOW() + INTERVAL '1 day')"
@@ -65,11 +76,16 @@ async fn login(State(pool): State<PgPool>,Json(input): Json<AuthInput>) -> Resul
     .execute(&pool)  
     .await
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    
+
+    // terminal logs and returning token (200 OK)
+    info!("User logged in");
     Ok(token)
 }
 
 async fn logout(State(pool): State<PgPool>,headers: HeaderMap) -> StatusCode {
 
+    // reading the bearer token from the Authorization header
     let Some(token) = headers
         .get("authorization")
         .and_then(|v| v.to_str().ok())
@@ -78,6 +94,7 @@ async fn logout(State(pool): State<PgPool>,headers: HeaderMap) -> StatusCode {
         return StatusCode::UNAUTHORIZED;
     };
 
+    // deleting the session from the DB
     let Ok(res) = sqlx::query("DELETE FROM session WHERE token = $1")
         .bind(token)
         .execute(&pool)
@@ -86,9 +103,11 @@ async fn logout(State(pool): State<PgPool>,headers: HeaderMap) -> StatusCode {
         return StatusCode::INTERNAL_SERVER_ERROR;
     };
 
+    // checking if a session row was actually deleted
     if res.rows_affected() == 0 {
         return StatusCode::UNAUTHORIZED;
     }
+    // terminal logs and success status
     info!("User logged out");
     StatusCode::OK
 }
