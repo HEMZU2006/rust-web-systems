@@ -1,5 +1,6 @@
-use axum::{Json, Router, extract::State, http::{HeaderMap,StatusCode}, routing::{get, post}};
+use axum::{Json, extract::State, http::{HeaderMap, StatusCode}};
 use serde::Deserialize;
+use serde_json::{Value, json};
 use tracing::{error,info};
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -139,7 +140,28 @@ pub async fn logout(State(pool): State<PgPool>,headers: HeaderMap) -> StatusCode
     StatusCode::OK
 }
 
-pub async fn me() -> StatusCode {
-    info!("Current user check");
-    StatusCode::UNAUTHORIZED
+pub async fn me( State(pool): State<PgPool>,headers: HeaderMap) -> Result<Json<Value>, StatusCode> {
+    // reading the bearer token from the Authorization header
+    let Some(token) = headers
+        .get("authorization")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+    else {
+        return Err(StatusCode::UNAUTHORIZED);
+    };
+
+    // finding the user linked to this active, unexpired session
+    let (id, username): (Uuid, String) = sqlx::query_as(
+        "SELECT u.id, u.username FROM session s JOIN users u ON u.id = s.user_id WHERE s.token = $1 AND s.expires_at > NOW()",
+    )
+    .bind(token)
+    .fetch_optional(&pool)
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+    .ok_or(StatusCode::UNAUTHORIZED)?;
+
+    // terminal logs and returning user profile (200 OK)
+    info!("Current user check: {username}");
+    Ok(Json(json!({ "id": id, "username": username })))
 }
+  
