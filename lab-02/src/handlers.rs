@@ -7,14 +7,14 @@ use uuid::Uuid;
 use argon2::{Argon2, PasswordHash, PasswordHasher, PasswordVerifier};
 
 
+
 #[derive(Deserialize)]
 pub struct AuthInput {
     username: String,
     password: String,
 }
 
-
-
+//Helper functions
 pub fn hash_password(password: &str) -> Option<String> {
     Argon2::default()
         .hash_password(password.as_bytes())
@@ -36,6 +36,7 @@ pub fn is_valid_credentials(username: &str, password: &str) -> bool {
     user.chars().count() > 2 && password.chars().count() > 7 && user != password && !user.is_empty() && !password.is_empty()
 }
 
+//Endpoint handlers
 pub async fn register(State(pool):State<PgPool>,Json(input): Json<AuthInput>) -> StatusCode {
 
     // setting up variables
@@ -47,18 +48,18 @@ pub async fn register(State(pool):State<PgPool>,Json(input): Json<AuthInput>) ->
         return StatusCode::BAD_REQUEST;
     }
 
-        let Some(password_hash) = hash_password(password) else {
-        return StatusCode::INTERNAL_SERVER_ERROR;
+    //Hashing password
+    let Some(password_hash) = hash_password(password) else {
+    return StatusCode::INTERNAL_SERVER_ERROR;
     };
 
     // inserting the username and password in the DB
-
      let result = sqlx::query("INSERT INTO users (username, password_hash) VALUES ($1, $2)")
         .bind(username)
         .bind(password_hash)
         .execute(&pool)
         .await;
-
+    
     // Status codes according to response from the .await 
      match result {
         // Suscessfull
@@ -81,24 +82,21 @@ pub async fn register(State(pool):State<PgPool>,Json(input): Json<AuthInput>) ->
 pub async fn login(State(pool): State<PgPool>,Json(input): Json<AuthInput>) -> Result<String, StatusCode> {
     
     // finding the user in the DB using username
-    let (user_id, stored_hash): (Uuid, String) = sqlx::query_as(
-        "SELECT id, password_hash FROM users WHERE username = $1"
-    )
+    let (user_id, stored_hash): (Uuid, String) = sqlx::query_as("SELECT id, password_hash FROM users WHERE username = $1")
     .bind(input.username.trim())
     .fetch_optional(&pool)
     .await
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
     .ok_or(StatusCode::UNAUTHORIZED)?;  
 
+    // vwerifying the hashed password against login input password 
       if !verify_password(input.password.trim(), &stored_hash) {
         return Err(StatusCode::UNAUTHORIZED);
     }
 
     // generating a new unique session token
     let token = Uuid::new_v4().to_string();
-    sqlx::query(
-        "INSERT INTO session (token, user_id, expires_at) VALUES ($1, $2, NOW() + INTERVAL '1 day')"
-    )
+    sqlx::query("INSERT INTO session (token, user_id, expires_at) VALUES ($1, $2, NOW() + INTERVAL '1 day')")
     .bind(&token)
     .bind(user_id)
     .execute(&pool)  
@@ -150,10 +148,9 @@ pub async fn me( State(pool): State<PgPool>,headers: HeaderMap) -> Result<Json<V
         return Err(StatusCode::UNAUTHORIZED);
     };
 
-    // finding the user linked to this active, unexpired session
+    // finding the user linked to this active unexpired session
     let (id, username): (Uuid, String) = sqlx::query_as(
-        "SELECT u.id, u.username FROM session s JOIN users u ON u.id = s.user_id WHERE s.token = $1 AND s.expires_at > NOW()",
-    )
+        "SELECT u.id, u.username FROM session s JOIN users u ON u.id = s.user_id WHERE s.token = $1 AND s.expires_at > NOW()")
     .bind(token)
     .fetch_optional(&pool)
     .await
