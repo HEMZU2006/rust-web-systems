@@ -3,12 +3,31 @@ use serde::Deserialize;
 use tracing::{error,info};
 use sqlx::PgPool;
 use uuid::Uuid;
+use argon2::{Argon2, PasswordHash, PasswordHasher, PasswordVerifier};
 
 
 #[derive(Deserialize)]
 struct AuthInput {
     username: String,
     password: String,
+}
+
+
+
+fn hash_password(password: &str) -> Option<String> {
+    Argon2::default()
+        .hash_password(password.as_bytes())
+        .ok()
+        .map(|h| h.to_string())
+}
+
+fn verify_password(password: &str, stored_hash: &str) -> bool {
+    let Ok(parsed) = PasswordHash::new(stored_hash) else {
+        return false;
+    };
+    Argon2::default()
+        .verify_password(password.as_bytes(), &parsed)
+        .is_ok()
 }
 
 fn is_valid_credentials(username: &str, password: &str) -> bool {
@@ -27,11 +46,15 @@ async fn register(State(pool):State<PgPool>,Json(input): Json<AuthInput>) -> Sta
         return StatusCode::BAD_REQUEST;
     }
 
+        let Some(password_hash) = hash_password(password) else {
+        return StatusCode::INTERNAL_SERVER_ERROR;
+    };
+
     // inserting the username and password in the DB
 
      let result = sqlx::query("INSERT INTO users (username, password_hash) VALUES ($1, $2)")
         .bind(username)
-        .bind(password)
+        .bind(password_hash)
         .execute(&pool)
         .await;
 
@@ -57,14 +80,18 @@ async fn register(State(pool):State<PgPool>,Json(input): Json<AuthInput>) -> Sta
 async fn login(State(pool): State<PgPool>,Json(input): Json<AuthInput>) -> Result<String, StatusCode> {
     
     // finding the user in the DB using username
-    let user_id: Uuid = sqlx::query_scalar(
-        "SELECT id FROM users WHERE username = $1"
+    let (user_id, stored_hash): (Uuid, String) = sqlx::query_as(
+        "SELECT id, password_hash FROM users WHERE username = $1"
     )
     .bind(input.username.trim())
     .fetch_optional(&pool)
     .await
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
     .ok_or(StatusCode::UNAUTHORIZED)?;  
+
+      if !verify_password(input.password.trim(), &stored_hash) {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
 
     // generating a new unique session token
     let token = Uuid::new_v4().to_string();
