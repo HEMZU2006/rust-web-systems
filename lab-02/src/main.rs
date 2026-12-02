@@ -1,113 +1,28 @@
-use axum::{Json, Router, extract::State, http::{HeaderMap,StatusCode}, routing::{get, post}};
-use serde::Deserialize;
-use tracing::{error,info};
+mod handlers;
+use handlers::{login, logout, me, register};
 use sqlx::PgPool;
-use uuid::Uuid;
+use tracing::info;
 
+use axum::{
 
-#[derive(Deserialize)]
-struct AuthInput {
-    username: String,
-    password: String,
-}
-
-fn is_valid_credentials(username: &str, password: &str) -> bool {
-    let user = username.trim();
-    user.chars().count() > 2 && password.chars().count() > 7 && user != password && !user.is_empty() && !password.is_empty()
-}
-
-async fn register(State(pool):State<PgPool>,Json(input): Json<AuthInput>) -> StatusCode {
-
-    let username = input.username.trim();
-    let password = input.password.trim()
-    ;
-    if !is_valid_credentials(username,password) {
-        return StatusCode::BAD_REQUEST;
-    }
-
-     let result = sqlx::query("INSERT INTO users (username, password_hash) VALUES ($1, $2)")
-        .bind(username)
-        .bind(password)
-        .execute(&pool)
-        .await;
-
-     match result {
-        Ok(_) => {
-            info!("User registered: {username}");
-            StatusCode::CREATED
-        }
-        Err(e) if e.as_database_error().is_some_and(|db| db.is_unique_violation()) => {
-            StatusCode::CONFLICT
-        }
-        Err(e) => {
-            error!("Failed to insert user: {e}");
-            StatusCode::INTERNAL_SERVER_ERROR
-        }
-    }
-}
-
-async fn login(State(pool): State<PgPool>,Json(input): Json<AuthInput>) -> Result<String, StatusCode> {
-    let user_id: Uuid = sqlx::query_scalar(
-        "SELECT id FROM users WHERE username = $1"
-    )
-    .bind(input.username.trim())
-    .fetch_optional(&pool)
-    .await
-    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
-    .ok_or(StatusCode::UNAUTHORIZED)?;
-    
-    let token = Uuid::new_v4().to_string();
-    sqlx::query(
-        "INSERT INTO session (token, user_id, expires_at) VALUES ($1, $2, NOW() + INTERVAL '1 day')"
-    )
-    .bind(&token)
-    .bind(user_id)
-    .execute(&pool)  
-    .await
-    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    Ok(token)
-}
-
-async fn logout(State(pool): State<PgPool>,headers: HeaderMap) -> StatusCode {
-
-    let Some(token) = headers
-        .get("authorization")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.strip_prefix("Bearer "))
-    else {
-        return StatusCode::UNAUTHORIZED;
-    };
-
-    let Ok(res) = sqlx::query("DELETE FROM session WHERE token = $1")
-        .bind(token)
-        .execute(&pool)
-        .await
-    else {
-        return StatusCode::INTERNAL_SERVER_ERROR;
-    };
-
-    if res.rows_affected() == 0 {
-        return StatusCode::UNAUTHORIZED;
-    }
-    info!("User logged out");
-    StatusCode::OK
-}
-
-async fn me() -> StatusCode {
-    info!("Current user check");
-    StatusCode::UNAUTHORIZED
-}
+    Router,
+    routing::{get, post},
+};
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
+
+    //setting cvariables and logs
     dotenvy::dotenv().ok();
     tracing_subscriber::fmt().init();
 
+    //configrung server and connecting to the database
     let database_url = std::env::var("DATABASE_URL")?;
     let pool = PgPool::connect(&database_url).await?;
     sqlx::migrate!("./migrations").run(&pool).await?;
     info!("Connected to PostgreSQL!");
 
+        //Setting the endpoints
     let app = Router::new()
         .route("/register", post(register))
         .route("/login", post(login))
@@ -115,9 +30,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/me", get(me))
         .with_state(pool);
 
+    // Connecting the server to port and listening for incoming connections 
     let port = std::env::var("PORT").unwrap_or_else(|_| "3000".to_string());
     let listener = tokio::net::TcpListener::bind(format!("0.0.0.0:{port}")).await?;
-    axum::serve(listener, app).await?;
 
+    axum::serve(listener, app).await?;
     Ok(())
 }  
