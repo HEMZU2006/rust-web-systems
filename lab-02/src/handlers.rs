@@ -5,6 +5,8 @@ use tracing::{error,info};
 use sqlx::PgPool;
 use uuid::Uuid;
 use argon2::{Argon2, PasswordHash, PasswordHasher, PasswordVerifier};
+use rand::Rng;
+use sha2::{Digest, Sha256};
 
 
 
@@ -33,7 +35,21 @@ pub fn verify_password(password: &str, stored_hash: &str) -> bool {
 
 pub fn is_valid_credentials(username: &str, password: &str) -> bool {
     let user = username.trim();
-    user.chars().count() > 2 && password.chars().count() > 7 && user != password && !user.is_empty() && !password.is_empty()
+
+    (user.chars().count() > 2 && user.chars().count() < 11) && // user charecters between 3 and 10
+    (password.chars().count() > 7 && password.chars().count() < 19) && // password charecters between 8 and 18
+    (user != password && !user.is_empty() && !password.is_empty()) //user != password and both should not be empty
+}
+
+pub fn gen_session_token()-> String{
+    let mut bytes = [0u8; 32];
+    rand::rng().fill_bytes(&mut bytes); 
+    hex::encode(bytes)
+}
+
+pub fn hash_session_token(raw_token: &str) -> String {
+    let digest = Sha256::digest(raw_token.as_bytes());
+    hex::encode(digest)
 }
 
 //Endpoint handlers
@@ -41,7 +57,7 @@ pub async fn register(State(pool):State<PgPool>,Json(input): Json<AuthInput>) ->
 
     // setting up variables
     let username = input.username.trim();
-    let password = input.password.trim();
+    let password = &input.password;
 
     // validating the username and password as per standard  rules 
     if !is_valid_credentials(username,password) {
@@ -79,7 +95,7 @@ pub async fn register(State(pool):State<PgPool>,Json(input): Json<AuthInput>) ->
     }
 }
 
-pub async fn login(State(pool): State<PgPool>,Json(input): Json<AuthInput>) -> Result<String, StatusCode> {
+pub async fn login(State(pool): State<PgPool>,Json(input): Json<AuthInput>) -> Result<String, StatusCode> {  
     
     // finding the user in the DB using username
     let (user_id, stored_hash): (Uuid, String) = sqlx::query_as("SELECT id, password_hash FROM users WHERE username = $1")
@@ -90,14 +106,16 @@ pub async fn login(State(pool): State<PgPool>,Json(input): Json<AuthInput>) -> R
     .ok_or(StatusCode::UNAUTHORIZED)?;  
 
     // vwerifying the hashed password against login input password 
-      if !verify_password(input.password.trim(), &stored_hash) {
+      if !verify_password(&input.password, &stored_hash) {
         return Err(StatusCode::UNAUTHORIZED);
     }
 
     // generating a new unique session token
-    let token = Uuid::new_v4().to_string();
+    let token = gen_session_token();
+    let token_hash = hash_session_token(&token);
+
     sqlx::query("INSERT INTO session (token, user_id, expires_at) VALUES ($1, $2, NOW() + INTERVAL '1 day')")
-    .bind(&token)
+    .bind(&token_hash)
     .bind(user_id)
     .execute(&pool)  
     .await
@@ -120,9 +138,11 @@ pub async fn logout(State(pool): State<PgPool>,headers: HeaderMap) -> StatusCode
         return StatusCode::UNAUTHORIZED;
     };
 
+    let token_hash = hash_session_token(token);
+
     // deleting the session from the DB
     let Ok(res) = sqlx::query("DELETE FROM session WHERE token = $1")
-        .bind(token)
+        .bind(token_hash)
         .execute(&pool)
         .await
     else {
@@ -148,10 +168,12 @@ pub async fn me( State(pool): State<PgPool>,headers: HeaderMap) -> Result<Json<V
         return Err(StatusCode::UNAUTHORIZED);
     };
 
+    let token_hash = hash_session_token(token);
+
     // finding the user linked to this active unexpired session
     let (id, username): (Uuid, String) = sqlx::query_as(
         "SELECT u.id, u.username FROM session s JOIN users u ON u.id = s.user_id WHERE s.token = $1 AND s.expires_at > NOW()")
-    .bind(token)
+    .bind(token_hash)
     .fetch_optional(&pool)
     .await
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
@@ -159,6 +181,6 @@ pub async fn me( State(pool): State<PgPool>,headers: HeaderMap) -> Result<Json<V
 
     // terminal logs and returning user profile (200 OK)
     info!("Current user check: {username}");
-    Ok(Json(json!({ "id": id, "username": username })))
+    Ok(Json(json!({ "id": id, "username": username })))  
 }
   
