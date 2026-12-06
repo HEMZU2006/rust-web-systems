@@ -1,17 +1,15 @@
 mod handlers;
-use handlers::{login, logout, me, register};
+use handlers::{get_counter, increment, login, logout, me, register};
 use sqlx::PgPool;
 use tracing::info;
 
 use axum::{
-
     Router,
     routing::{get, post},
 };
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-
     //setting cvariables and logs
     dotenvy::dotenv().ok();
     tracing_subscriber::fmt().init();
@@ -22,18 +20,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     sqlx::migrate!("./migrations").run(&pool).await?;
     info!("Connected to PostgreSQL!");
 
-        //Setting the endpoints
+    //Setting the endpoints
     let app = Router::new()
         .route("/register", post(register))
         .route("/login", post(login))
         .route("/logout", post(logout))
+        .route("/counter/increment", post(increment))
         .route("/me", get(me))
+        .route("/counter", get(get_counter))
         .with_state(pool);
 
-    // Connecting the server to port and listening for incoming connections 
+    // Connecting the server to port and listening for incoming connections
     let port = std::env::var("PORT").unwrap_or_else(|_| "3000".to_string());
     let listener = tokio::net::TcpListener::bind(format!("0.0.0.0:{port}")).await?;
+    info!("Listening on 0.0.0.0:{port}");
 
     axum::serve(listener, app).await?;
     Ok(())
-}  
+}

@@ -1,0 +1,9 @@
+CREATE TABLE IF NOT EXISTS counters (
+    id TEXT PRIMARY KEY,
+    value BIGINT NOT NULL DEFAULT 0,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+INSERT INTO counters (id, value)
+VALUES ('default', 0)
+ON CONFLICT (id) DO NOTHING;

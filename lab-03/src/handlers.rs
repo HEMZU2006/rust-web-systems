@@ -16,6 +16,10 @@ pub struct AuthInput {
     password: String,
 }
 
+#[derive(Deserialize)]
+pub struct AmountInput {
+    pub amount: i64,
+}
 //Helper functions
 pub fn hash_password(password: &str) -> Option<String> {
     Argon2::default()
@@ -184,3 +188,41 @@ pub async fn me( State(pool): State<PgPool>,headers: HeaderMap) -> Result<Json<V
     Ok(Json(json!({ "id": id, "username": username })))  
 }
   
+
+
+  // new lab3 handlers over here 
+pub async fn get_counter(State(pool): State<PgPool>) -> Result<Json<Value>, StatusCode> {
+    let value: i64 = sqlx::query_scalar("SELECT value FROM counters WHERE id = 'default'")
+        .fetch_one(&pool)
+        .await
+        .map_err(|e| {
+            error!("Database error fetching counter: {e}");
+            StatusCode::INTERNAL_SERVER_ERROR
+        })?;
+
+    info!("Counter value fetched: {value}");
+    Ok(Json(json!({ "value": value })))
+}
+
+pub async fn increment(State(pool): State<PgPool>, body : String)-> Result<Json<Value>, StatusCode>{
+    let amount = if body.trim().is_empty(){
+        1
+    }else {
+         serde_json::from_str::<AmountInput>(&body)
+            .map_err(|_| StatusCode::BAD_REQUEST)?
+            .amount
+    };
+     let value: i64 = sqlx::query_scalar(
+        "UPDATE counters SET value = value + $1, updated_at = NOW() WHERE id = 'default' RETURNING value",
+    )
+    .bind(amount)
+    .fetch_one(&pool)
+    .await
+    .map_err(|e| {
+        error!("Database error incrementing counter: {e}");
+        StatusCode::INTERNAL_SERVER_ERROR
+    })?;
+
+    info!("Counter incremented by {amount} -> {value}");
+    Ok(Json(json!({ "value": value })))
+} 
