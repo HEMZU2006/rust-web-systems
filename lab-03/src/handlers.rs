@@ -226,3 +226,41 @@ pub async fn increment(State(pool): State<PgPool>, body : String)-> Result<Json<
     info!("Counter incremented by {amount} -> {value}");
     Ok(Json(json!({ "value": value })))
 } 
+
+pub async fn decrement(State(pool): State<PgPool>, body : String)-> Result<Json<Value>, StatusCode>{
+    let amount = if body.trim().is_empty(){
+        1
+    }else {
+         serde_json::from_str::<AmountInput>(&body)
+            .map_err(|_| StatusCode::BAD_REQUEST)?
+            .amount
+    };
+     let value: i64 = sqlx::query_scalar(
+        "UPDATE counters SET value = value - $1, updated_at = NOW() WHERE id = 'default' RETURNING value",
+    )
+    .bind(amount)
+    .fetch_one(&pool)
+    .await
+    .map_err(|e| {
+        error!("Database error incrementing counter: {e}");
+        StatusCode::INTERNAL_SERVER_ERROR
+    })?;
+
+    info!("Counter incremented by {amount} -> {value}");
+    Ok(Json(json!({ "value": value })))
+} 
+
+pub async fn reset(State(pool): State<PgPool>)-> Result<Json<Value>, StatusCode>{
+    let value: i64 = sqlx::query_scalar(
+        "UPDATE counters SET value = 0, updated_at = NOW() WHERE id = 'default' RETURNING value",
+    )
+    .fetch_one(&pool)
+    .await
+    .map_err(|e| {
+        error!("Database error resetting counter: {e}");
+        StatusCode::INTERNAL_SERVER_ERROR
+    })?;
+
+    info!("Counter reset -> {value}");
+    Ok(Json(json!({ "value": value })))
+}

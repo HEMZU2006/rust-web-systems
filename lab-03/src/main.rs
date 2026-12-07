@@ -1,5 +1,5 @@
 mod handlers;
-use handlers::{get_counter, increment, login, logout, me, register};
+use handlers::{decrement, get_counter, increment, login, logout, me, register, reset};
 use sqlx::PgPool;
 use tracing::info;
 
@@ -25,9 +25,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/register", post(register))
         .route("/login", post(login))
         .route("/logout", post(logout))
-        .route("/counter/increment", post(increment))
         .route("/me", get(me))
         .route("/counter", get(get_counter))
+        .route("/counter/increment", post(increment))
+        .route("/counter/decrement", post(decrement))
+        .route("/counter/reset", post(reset))
         .with_state(pool);
 
     // Connecting the server to port and listening for incoming connections
