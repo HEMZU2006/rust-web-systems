@@ -1,4 +1,4 @@
-use axum::{Json, extract::State, http::{HeaderMap, StatusCode}};
+use axum::{Extension,Json, extract::{State,Request}, http::{HeaderMap, StatusCode}, middleware::Next,response::Response,};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tracing::{error,info};
@@ -20,6 +20,13 @@ pub struct AuthInput {
 pub struct AmountInput {
     pub amount: i64,
 }
+
+#[derive(Clone)]
+pub struct AuthUser{
+    pub id: Uuid,
+    pub username: String,
+}
+
 //Helper functions
 pub fn hash_password(password: &str) -> Option<String> {
     Argon2::default()
@@ -56,6 +63,35 @@ pub fn hash_session_token(raw_token: &str) -> String {
     hex::encode(digest)
 }
 
+// Middleware function
+pub async fn auth_middleware(State(pool): State<PgPool>,mut req: Request,next :Next)-> Result<Response, StatusCode>{
+    let token = req
+        .headers()
+        .get("authorization")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .ok_or(StatusCode::UNAUTHORIZED)?;
+
+        let token_hash = hash_session_token(token);
+
+    let (id, username): (Uuid, String) = sqlx::query_as(
+        "SELECT u.id, u.username
+         FROM session s
+         JOIN users u ON u.id = s.user_id
+         WHERE s.token = $1 AND s.expires_at > NOW()",
+    )
+    .bind(token_hash)
+    .fetch_optional(&pool)
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+    .ok_or(StatusCode::UNAUTHORIZED)?;
+
+    // Attach the authenticated user to the request so handlers can read it if needed
+    req.extensions_mut().insert(AuthUser { id, username });
+
+    Ok(next.run(req).await)
+
+}
 //Endpoint handlers
 pub async fn register(State(pool):State<PgPool>,Json(input): Json<AuthInput>) -> StatusCode {
 
@@ -162,32 +198,10 @@ pub async fn logout(State(pool): State<PgPool>,headers: HeaderMap) -> StatusCode
     StatusCode::OK
 }
 
-pub async fn me( State(pool): State<PgPool>,headers: HeaderMap) -> Result<Json<Value>, StatusCode> {
-    // reading the bearer token from the Authorization header
-    let Some(token) = headers
-        .get("authorization")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.strip_prefix("Bearer "))
-    else {
-        return Err(StatusCode::UNAUTHORIZED);
-    };
-
-    let token_hash = hash_session_token(token);
-
-    // finding the user linked to this active unexpired session
-    let (id, username): (Uuid, String) = sqlx::query_as(
-        "SELECT u.id, u.username FROM session s JOIN users u ON u.id = s.user_id WHERE s.token = $1 AND s.expires_at > NOW()")
-    .bind(token_hash)
-    .fetch_optional(&pool)
-    .await
-    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
-    .ok_or(StatusCode::UNAUTHORIZED)?;
-
-    // terminal logs and returning user profile (200 OK)
-    info!("Current user check: {username}");
-    Ok(Json(json!({ "id": id, "username": username })))  
+pub async fn me(Extension(user): Extension<AuthUser>) -> Json<Value> {
+    info!("Current user check: {}", user.username);
+    Json(json!({ "id": user.id, "username": user.username }))
 }
-  
 
 
   // new lab3 handlers over here 
@@ -263,4 +277,4 @@ pub async fn reset(State(pool): State<PgPool>)-> Result<Json<Value>, StatusCode>
 
     info!("Counter reset -> {value}");
     Ok(Json(json!({ "value": value })))
-}
+}  
